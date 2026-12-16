@@ -1,6 +1,6 @@
 """Python から入れる速さをざっくり測る。
 
-    uv run python -m river_py.bench --n 20000
+uv run python -m river_py.bench --n 20000
 """
 
 import argparse

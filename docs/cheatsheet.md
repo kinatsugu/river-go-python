@@ -51,7 +51,7 @@ class SendReceiptArgs:
 | 引数の型に既定のオプションを持たせる | `func (A) InsertOpts() river.InsertOpts` | `def insert_opts(self) -> InsertOpts` |
 
 Go と Python では重複判定のキーが一致しません。
-重複を防ぎたいジョブは、どちらか一方の言語からだけ入れてください。
+重複を防ぎたいジョブはどちらか一方の言語からだけ入れてください。
 
 ## ジョブを処理する（Go だけ）
 
