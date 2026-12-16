@@ -5,6 +5,7 @@ description = "Insert River jobs from Python (worked by Go)"
 requires-python = ">=3.13"
 dependencies = [
     "asyncpg>=0.32.0",
+    "boto3>=1.45",
     "psycopg[binary]>=3.3.10",
     "riverqueue",
     "sqlalchemy[asyncio]>=2.1.10",
@@ -12,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 enqueue-orders = "river_py.orders:main"
+enqueue-orders-sqs = "river_py.sqs_orders:main"
 
 [build-system]
 requires = ["uv_build>=0.11.32,<0.12.0"]

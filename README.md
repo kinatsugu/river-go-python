@@ -166,6 +166,44 @@ River はジョブ自体が PostgreSQL の行なので、最初からこの問�
 - **River が向いている**：DB が PostgreSQL で、処理量が中くらいまで。DB の更新とジョブを必ずそろえたいとき（注文・決済・会員登録のあとの処理など）。
 - **SQS が向いている**：毎秒何万件もの大量処理や、DB の負荷を増やしたくないとき。Lambda など、ほかの AWS サービスにつなぎたいとき。また、ワーカーを Go 以外の言語で書きたいとき。
 
+### SQS でも同じことを試す
+
+表で比べるだけでなく、River で確かめたことを SQS でも試しました（[go/internal/sqsjobs](go/internal/sqsjobs)）。
+本物の AWS ではなく、AWS が2026年11月に公開した [AWS Emulator](https://github.com/aws/aws-emulator) を手元で動かして相手にしています。
+エミュレーターは AWS の API をまねするプログラムで、AWS のアカウントがなくても SDK の呼び出しを受け付けます。
+メッセージの中身は River のジョブと同じ JSON（`{"order_id": 1}`）にそろえました。
+
+| River のテスト | SQS で試したこと | 結果 | テスト |
+|---|---|---|---|
+| 1. ロールバックすると両方消える | 注文のトランザクションの中で送ってからロールバックする | ❌ 注文は消えるが、メッセージは残る | `TestDualWrite_RollbackStillLeavesMessage` |
+| 2. コミットすると両方そろう | 注文をコミットしたあと、送信だけ失敗させる | ❌ 注文だけが残り、メッセージは無い | `TestDualWrite_CommitThenSendFails` |
+| 1・2 | Outbox パターン（送るべきメッセージを注文と同じトランザクションで表に書き、別の処理が送る） | ✅ ロールバックなら両方消え、コミットなら両方そろう | `TestOutbox_KeepsOrderAndMessageTogether` |
+| 3. 自動でリトライされる | メッセージを消さずにおく | ✅ 1秒（可視性タイムアウト）後にもう一度届き、3回目で成功 | `TestRetry_RedeliveredAfterVisibilityTimeout` |
+| 4. 最大回数を超えると `discarded` | `maxReceiveCount: 3` のデッドレターキューを付ける | ✅ 3回受け取ったあと、デッドレターキューへ移る | `TestDeadLetter_AfterMaxReceiveCount` |
+| 5. `JobCancel` でリトライしない | 注文が無いメッセージを、処理せずに消す | ✅ もう届かない | `TestDrop_MissingOrder` |
+| 6. `JobSnooze` で後回し | 見えない時間を延ばす（`ChangeMessageVisibility`） | △ 後回しにはできるが、受け取った回数が毎回増える | `TestSnooze_ChangeVisibilityStillCountsReceive` |
+| 7. `ResumableStep` | — | SQS には無い。どこまで進んだかは自分で DB などに書く | — |
+| 8. 同じ引数を二重に入れない | 同じ中身を2回送る | 標準キューは2件入る。FIFO キューは重複排除IDが同じなら1件 | `TestUnique_StandardVersusFIFO` |
+| 9. 指定した時刻より前に動かない | `DelaySeconds` で遅らせる | ✅ 2秒は届かない。ただし 901 秒（15分超）は断られる | `TestDelay_UpTo15Minutes` |
+| 10. 定期実行 | — | SQS 単体には無い | — |
+
+Python で注文を作って SQS に送り、Go のワーカーで処理する通しテストも作りました（[scripts/sqs-e2e.sh](scripts/sqs-e2e.sh)）。
+50 件すべての注文が処理されました。
+
+試して分かったことは次の3つです。
+
+- **1・2 の「ズレ」は本当に起きる。**
+  上の表で「Outbox パターンを自作する」と書いたのは、このためです。
+  Outbox は表1つと、表を読んで送る処理（[outbox.go](go/internal/sqsjobs/outbox.go)）で作れます。
+  ただし、送ったあと表から消す前に落ちると同じメッセージをもう一度送るので、受け取る側は2回処理しても困らないように作ります。
+- **後回しにすると、失敗と同じように数えられる。**
+  River の `JobSnooze` は試行回数を増やしませんが、SQS は受け取るたびに回数が増えます。
+  デッドレターキューを付けていると、後回しにしているだけのメッセージが、デッドレターキューに移ってしまうことがあります。
+- **ワーカーの処理と「完了」を1つのトランザクションにできない。**
+  River の `JobCompleteTx` は、注文の更新とジョブの完了を同時に確定します。
+  SQS では、DB を更新してからメッセージを消すまでの間に落ちると、同じメッセージがもう一度届きます。
+  そのため、ワーカーは2回処理しても結果が変わらないように書きます（ここでは `receipt_sent = true` にするだけなので、2回やっても同じ）。
+
 SQS の数値は [Amazon SQS message quotas](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html)（2026 年 12 月時点）によります。
 
 ## 動かし方
@@ -189,6 +227,20 @@ cd go && go run ./cmd/migrate && cd ..
 (cd go && go run ./cmd/worker)   # Ctrl+C で止める
 ```
 
+SQS 版は、PostgreSQL に加えて [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started.html) を起動してから動かします。
+Linux はパッケージ、Mac と Windows は Docker で動かせます。
+
+```bash
+# 5. 別のターミナルでエミュレーターを起動する（https://127.0.0.1:9297）
+aws-emulator
+
+# 6. SQS 版のテストと通しテスト（scripts/aws-emulator-env.sh で接続先を切り替える）
+(. scripts/aws-emulator-env.sh && cd go && go test -p 1 -count=1 ./internal/sqsjobs/)
+./scripts/sqs-e2e.sh
+```
+
+ふつうの `go test` では、エミュレーターがいないので SQS 版のテストは飛ばします。
+
 Go と Python の書き方の対応は [docs/cheatsheet.md](docs/cheatsheet.md) にまとめました。
 
 ## ファイル構成
@@ -199,13 +251,18 @@ Go と Python の書き方の対応は [docs/cheatsheet.md](docs/cheatsheet.md) 
 ├── go/
 │   ├── cmd/migrate/      テーブルを作る
 │   ├── cmd/worker/       ジョブを処理し続けるワーカー
+│   ├── cmd/sqs-worker/   SQS のメッセージを処理し続けるワーカー
 │   ├── cmd/enqueue/      Go からジョブを入れる例
 │   ├── cmd/bench/        速さを測る
-│   └── internal/jobs/    ジョブの定義とテスト
+│   ├── internal/jobs/    ジョブの定義とテスト
+│   └── internal/sqsjobs/ 同じことを SQS で試すコードとテスト（Outbox パターンも）
 ├── python/
-│   ├── src/river_py/     Python からジョブを入れるコード
+│   ├── src/river_py/     Python からジョブを入れるコード（sqs_orders.py は SQS に送る版）
 │   └── tests/            Python のテスト
-└── scripts/e2e.sh        Python → Go の通しテスト
+└── scripts/
+    ├── e2e.sh            Python → Go の通しテスト
+    ├── sqs-e2e.sh        その SQS 版
+    └── aws-emulator-env.sh  AWS SDK の接続先を AWS Emulator に切り替える環境変数
 ```
 
 ## 使ったバージョン（2026 年 12 月時点）
@@ -218,3 +275,6 @@ Go と Python の書き方の対応は [docs/cheatsheet.md](docs/cheatsheet.md) 
 | Python | 3.13 |
 | SQLAlchemy | 2.1 |
 | PostgreSQL | 18 |
+| AWS SDK for Go v2（SQS） | v1.55.1 |
+| boto3 | 1.45.2 |
+| AWS Emulator | GitHub main `3490203`（2026-12-16） |
