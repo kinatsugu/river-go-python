@@ -1,0 +1,25 @@
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: river
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 1s
+      retries: 30
+
+  # ジョブの状態をブラウザで見られる公式の管理画面（http://localhost:8080）
+  # docker compose --profile ui up -d で起動します。
+  riverui:
+    image: ghcr.io/riverqueue/riverui:latest
+    profiles: ["ui"]
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/river
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
