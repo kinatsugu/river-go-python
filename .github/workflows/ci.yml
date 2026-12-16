@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: river
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/river?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - uses: astral-sh/setup-uv@v7
+
+      - name: Go vet
+        working-directory: go
+        run: go vet ./...
+      - name: Migrate (River + app tables)
+        working-directory: go
+        run: go run ./cmd/migrate
+      - name: Go tests
+        working-directory: go
+        run: go test -p 1 -count=1 -v ./...
+
+      - name: Python lint
+        working-directory: python
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Python tests
+        working-directory: python
+        run: uv run pytest -v
+
+      - name: E2E (Python inserts, Go works)
+        run: ./scripts/e2e.sh
