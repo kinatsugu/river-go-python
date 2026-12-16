@@ -51,3 +51,22 @@ jobs:
 
       - name: E2E (Python inserts, Go works)
         run: ./scripts/e2e.sh
+
+      - name: Install and start AWS Emulator
+        run: |
+          curl -fsSLo aws-emulator.deb https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator_amd64.deb
+          sudo apt-get install -y ./aws-emulator.deb
+          aws-emulator -v
+          aws-emulator --telemetry off > aws-emulator.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fs --cacert "$HOME/.aws/emulator/9297/ca.pem" https://127.0.0.1:9297/__admin/health && break
+            sleep 1
+          done
+      - name: SQS tests (AWS Emulator)
+        run: |
+          . ./scripts/aws-emulator-env.sh
+          cd go && go test -p 1 -count=1 -v ./internal/sqsjobs/
+      - name: SQS E2E (Python sends, Go works)
+        run: ./scripts/sqs-e2e.sh
+      - if: failure()
+        run: tail -n 100 aws-emulator.log || true
