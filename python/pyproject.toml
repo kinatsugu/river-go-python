@@ -1,0 +1,36 @@
+[project]
+name = "river-py"
+version = "0.1.0"
+description = "Insert River jobs from Python (worked by Go)"
+requires-python = ">=3.13"
+dependencies = [
+    "asyncpg>=0.32.0",
+    "psycopg[binary]>=3.3.10",
+    "riverqueue",
+    "sqlalchemy[asyncio]>=2.1.10",
+]
+
+[project.scripts]
+enqueue-orders = "river_py.orders:main"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+
+[tool.ruff]
+line-length = 100
+
+[tool.uv.sources]
+riverqueue = { git = "https://github.com/riverqueue/riverqueue-python", rev = "8f9cba177f4167ad07ab354eec394e75a6bcd639" }
